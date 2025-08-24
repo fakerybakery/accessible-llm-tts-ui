@@ -1,0 +1,683 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Accessible LLM Chat with TTS</title>
+    <style>
+        body {
+            font-family: system-ui, -apple-system, sans-serif;
+            max-width: 800px;
+            margin: 0 auto;
+            padding: 20px;
+            line-height: 1.5;
+        }
+        
+        section {
+            margin: 20px 0;
+            padding: 20px;
+            border: 1px solid #ddd;
+            border-radius: 8px;
+        }
+        
+        h1, h2, h3 {
+            margin-top: 0;
+        }
+        
+        input[type="password"], textarea {
+            width: 100%;
+            padding: 8px;
+            font-size: 16px;
+            border: 1px solid #ccc;
+            border-radius: 4px;
+            font-family: inherit;
+        }
+        
+        textarea {
+            resize: vertical;
+            min-height: 80px;
+        }
+        
+        button {
+            padding: 8px 16px;
+            margin: 4px;
+            font-size: 14px;
+            border: 1px solid #007acc;
+            background: #007acc;
+            color: white;
+            border-radius: 4px;
+            cursor: pointer;
+        }
+        
+        button:hover {
+            background: #005a99;
+        }
+        
+        button:disabled {
+            background: #ccc;
+            border-color: #ccc;
+            cursor: not-allowed;
+        }
+        
+        #status {
+            background: #f5f5f5;
+            padding: 8px;
+            margin: 10px 0;
+            border-radius: 4px;
+            min-height: 20px;
+        }
+        
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            margin-top: 10px;
+        }
+        
+        th, td {
+            padding: 8px;
+            text-align: left;
+            border-bottom: 1px solid #ddd;
+        }
+        
+        th {
+            background: #f9f9f9;
+            font-weight: bold;
+        }
+        
+        tr:nth-child(even) {
+            background: #f9f9f9;
+        }
+        
+        td:first-child {
+            width: 80px;
+            font-weight: bold;
+        }
+        
+        .help-text {
+            font-size: 14px;
+            color: #666;
+            margin-top: 4px;
+        }
+    </style>
+</head>
+<body>
+    <main>
+        <h1>Accessible LLM Chat</h1>
+        
+        <section id="api-setup">
+            <h2>API Setup</h2>
+            <label for="api-key">Groq API Key:</label>
+            <input type="password" id="api-key" name="api-key" required 
+                   aria-describedby="api-key-help">
+            <div id="api-key-help" class="help-text">Enter your Groq API key to enable chat functionality</div>
+            <button type="button" id="save-key">Save API Key</button>
+            <button type="button" id="clear-key">Clear Stored Key</button>
+        </section>
+
+        <section id="chat-section" hidden>
+            <h2>Chat</h2>
+            
+            <div id="status" aria-live="polite" aria-atomic="true"></div>
+            
+            <div>
+                <button type="button" id="send-btn">Send Message</button>
+                <button type="button" id="stop-tts" disabled>Stop Audio</button>
+                <button type="button" id="clear-chat">Clear Chat</button>
+                <button type="button" id="clear-key-chat">Clear API Key</button>
+            </div>
+            
+            <label for="user-input">Your message:</label>
+            <textarea id="user-input" rows="4" placeholder="Type your message here..." 
+                     aria-describedby="input-help"></textarea>
+            <div id="input-help" class="help-text">Press Enter to send, Shift+Enter for new line, or use the Send button</div>
+            
+            <div id="chat-history">
+                <h3>Conversation</h3>
+                <table id="chat-table" role="log" aria-label="Chat conversation history">
+                    <thead>
+                        <tr>
+                            <th scope="col">Speaker</th>
+                            <th scope="col">Message</th>
+                        </tr>
+                    </thead>
+                    <tbody></tbody>
+                </table>
+            </div>
+        </section>
+    </main>
+
+    <script>
+        let apiKey = '';
+        let currentAudio = null;
+        let chatHistory = [];
+        let audioQueue = [];
+        let isPlayingQueue = false;
+        let endpointQueues = {};
+        let endpointActiveRequests = {};
+
+        // DOM elements
+        const apiKeyInput = document.getElementById('api-key');
+        const saveKeyBtn = document.getElementById('save-key');
+        const clearKeyBtn = document.getElementById('clear-key');
+        const clearKeyChatBtn = document.getElementById('clear-key-chat');
+        const chatSection = document.getElementById('chat-section');
+        const userInput = document.getElementById('user-input');
+        const sendBtn = document.getElementById('send-btn');
+        const stopTtsBtn = document.getElementById('stop-tts');
+        const clearChatBtn = document.getElementById('clear-chat');
+        const chatTableBody = document.querySelector('#chat-table tbody');
+        const statusDiv = document.getElementById('status');
+
+        // Load API key from localStorage on page load
+        function loadApiKey() {
+            const savedKey = localStorage.getItem('groqApiKey');
+            if (savedKey) {
+                apiKey = savedKey;
+                apiKeyInput.value = savedKey;
+                showChatSection();
+            }
+        }
+
+        function showChatSection() {
+            document.getElementById('api-setup').hidden = true;
+            document.getElementById('chat-section').hidden = false;
+            updateStatus('API key loaded. You can now chat.');
+            userInput.focus();
+        }
+
+        // Save API key
+        saveKeyBtn.addEventListener('click', () => {
+            apiKey = apiKeyInput.value.trim();
+            if (apiKey) {
+                localStorage.setItem('groqApiKey', apiKey);
+                showChatSection();
+            } else {
+                updateStatus('Please enter a valid API key.');
+            }
+        });
+
+        function clearApiKey() {
+            localStorage.removeItem('groqApiKey');
+            apiKey = '';
+            apiKeyInput.value = '';
+            chatHistory = [];
+            chatTableBody.innerHTML = '';
+            if (currentAudio) {
+                currentAudio.pause();
+                currentAudio = null;
+                stopTtsBtn.disabled = true;
+            }
+            document.getElementById('api-setup').hidden = false;
+            document.getElementById('chat-section').hidden = true;
+            updateStatus('API key cleared.');
+            apiKeyInput.focus();
+        }
+
+        // Clear API key (from setup section)
+        clearKeyBtn.addEventListener('click', clearApiKey);
+
+        // Clear API key (from chat section)
+        clearKeyChatBtn.addEventListener('click', clearApiKey);
+
+        // Send message
+        sendBtn.addEventListener('click', sendMessage);
+        
+        // Enter to send, Shift+Enter for new line
+        userInput.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                sendMessage();
+            }
+        });
+
+        // Stop TTS
+        stopTtsBtn.addEventListener('click', () => {
+            // Clear the queue and stop current audio
+            audioQueue = [];
+            isPlayingQueue = false;
+            if (currentAudio) {
+                currentAudio.pause();
+                currentAudio = null;
+            }
+            stopTtsBtn.disabled = true;
+            updateStatus('Audio stopped.');
+        });
+
+        // Clear chat
+        clearChatBtn.addEventListener('click', () => {
+            chatHistory = [];
+            chatTableBody.innerHTML = '';
+            userInput.value = '';
+            // Stop any playing audio and clear queue
+            audioQueue = [];
+            isPlayingQueue = false;
+            if (currentAudio) {
+                currentAudio.pause();
+                currentAudio = null;
+                stopTtsBtn.disabled = true;
+            }
+            updateStatus('Chat cleared.');
+            userInput.focus();
+        });
+
+        function addMessageToHistory(role, content) {
+            chatHistory.push({ role, content });
+            
+            const row = chatTableBody.insertRow();
+            const speakerCell = row.insertCell(0);
+            const messageCell = row.insertCell(1);
+            
+            speakerCell.textContent = role === 'user' ? 'You' : 'AI';
+            messageCell.textContent = content;
+            
+            // Scroll to latest message
+            row.scrollIntoView({ behavior: 'smooth' });
+        }
+
+        function updateStatus(message) {
+            statusDiv.textContent = message;
+        }
+
+        async function sendMessage() {
+            const message = userInput.value.trim();
+            if (!message || !apiKey) return;
+
+            // Add user message to history
+            addMessageToHistory('user', message);
+            // Clear input immediately after sending
+            userInput.value = '';
+            updateStatus('Sending message...');
+            sendBtn.disabled = true;
+
+            try {
+                // Prepare messages for API (include history)
+                const messages = chatHistory.map(msg => ({
+                    role: msg.role,
+                    content: msg.content
+                }));
+
+                // Call LLM API
+                const response = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+                    method: 'POST',
+                    headers: {
+                        'Authorization': `Bearer ${apiKey}`,
+                        'Content-Type': 'application/json'
+                    },
+                    body: JSON.stringify({
+                        model: 'moonshotai/kimi-k2-instruct',
+                        messages: messages
+                    })
+                });
+
+                if (!response.ok) {
+                    throw new Error(`API error: ${response.status}`);
+                }
+
+                const data = await response.json();
+                const aiResponse = data.choices[0].message.content;
+                
+                // Add AI response to history
+                addMessageToHistory('assistant', aiResponse);
+                updateStatus('Response received. Generating audio...');
+
+                // Generate TTS
+                await generateTTS(aiResponse);
+                
+                // Focus back to input
+                userInput.focus();
+
+            } catch (error) {
+                updateStatus(`Error: ${error.message}`);
+                addMessageToHistory('assistant', 'Sorry, there was an error processing your request.');
+            } finally {
+                sendBtn.disabled = false;
+            }
+        }
+
+        const KOKORO_ENDPOINTS = [
+            'https://mrfakename-kokoro-api.hf.space',
+            'https://mrfakename-kokoro-api-1.hf.space', 
+            'https://mrfakename-kokoro-api-2.hf.space',
+            'https://mrfakename-kokoro-api-3.hf.space',
+            'https://mrfakename-kokoro-api-4.hf.space',
+            'https://mrfakename-kokoro-api-5.hf.space'
+        ];
+
+        const MAX_CONCURRENT_PER_ENDPOINT = 3;
+
+        // Initialize endpoint queues and counters
+        KOKORO_ENDPOINTS.forEach(endpoint => {
+            endpointQueues[endpoint] = [];
+            endpointActiveRequests[endpoint] = 0;
+        });
+
+        function splitIntoSentences(text) {
+            // Split on sentence boundaries but keep the delimiter
+            const sentences = text.split(/([.!?]+\s+)/).filter(s => s.trim().length > 0);
+            const result = [];
+            
+            for (let i = 0; i < sentences.length; i += 2) {
+                const sentence = sentences[i] + (sentences[i + 1] || '');
+                if (sentence.trim().length > 0) {
+                    result.push(sentence.trim());
+                }
+            }
+            
+            return result;
+        }
+
+        function shuffleArray(array) {
+            const shuffled = [...array];
+            for (let i = shuffled.length - 1; i > 0; i--) {
+                const j = Math.floor(Math.random() * (i + 1));
+                [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+            }
+            return shuffled;
+        }
+
+        function findBestEndpoint() {
+            // Find endpoint with least active requests
+            let bestEndpoint = null;
+            let minRequests = MAX_CONCURRENT_PER_ENDPOINT;
+            
+            const shuffledEndpoints = shuffleArray(KOKORO_ENDPOINTS);
+            for (const endpoint of shuffledEndpoints) {
+                if (endpointActiveRequests[endpoint] < minRequests) {
+                    bestEndpoint = endpoint;
+                    minRequests = endpointActiveRequests[endpoint];
+                }
+            }
+            
+            return bestEndpoint;
+        }
+
+        async function processEndpointQueue(endpoint) {
+            while (endpointQueues[endpoint].length > 0 && endpointActiveRequests[endpoint] < MAX_CONCURRENT_PER_ENDPOINT) {
+                const task = endpointQueues[endpoint].shift();
+                endpointActiveRequests[endpoint]++;
+                
+                try {
+                    const audioUrl = await generateTTSForSentenceInternal(task.text, endpoint);
+                    task.resolve(audioUrl);
+                } catch (error) {
+                    task.reject(error);
+                } finally {
+                    endpointActiveRequests[endpoint]--;
+                    // Process next item in queue
+                    setTimeout(() => processEndpointQueue(endpoint), 0);
+                }
+            }
+        }
+
+        async function generateTTSForSentenceInternal(text, endpoint) {
+            // Step 1: Start TTS job and get event ID
+            const initResponse = await fetch(`${endpoint}/gradio_api/call/text_to_audio`, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json'
+                },
+                body: JSON.stringify({
+                    data: [text, 1]
+                })
+            });
+
+            if (!initResponse.ok) {
+                throw new Error(`TTS initialization failed: ${initResponse.status}`);
+            }
+
+            const initData = await initResponse.json();
+            const eventId = initData.event_id;
+
+            if (!eventId) {
+                throw new Error('No event ID received from TTS API');
+            }
+
+            // Step 2: Get the audio file URL using event ID
+            const resultResponse = await fetch(`${endpoint}/gradio_api/call/text_to_audio/${eventId}`);
+            
+            if (!resultResponse.ok) {
+                throw new Error(`TTS result fetch failed: ${resultResponse.status}`);
+            }
+
+            // Parse the Server-Sent Events stream to get the audio URL
+            const resultText = await resultResponse.text();
+            const lines = resultText.split('\n');
+            
+            let audioUrl = null;
+            for (const line of lines) {
+                if (line.startsWith('data: ')) {
+                    try {
+                        const data = JSON.parse(line.substring(6));
+                        if (data[0] && data[0].url) {
+                            audioUrl = data[0].url;
+                            break;
+                        }
+                    } catch (e) {
+                        // Continue parsing other lines
+                    }
+                }
+            }
+
+            if (!audioUrl) {
+                throw new Error('No audio URL found in TTS response');
+            }
+
+            return audioUrl;
+        }
+
+        async function generateTTSForSentence(text) {
+            return new Promise((resolve, reject) => {
+                const endpoints = shuffleArray(KOKORO_ENDPOINTS);
+                let attemptedEndpoints = 0;
+                
+                async function tryNextEndpoint() {
+                    if (attemptedEndpoints >= endpoints.length) {
+                        reject(new Error('All TTS endpoints failed'));
+                        return;
+                    }
+                    
+                    const endpoint = endpoints[attemptedEndpoints];
+                    attemptedEndpoints++;
+                    
+                    // Queue the task
+                    endpointQueues[endpoint].push({
+                        text,
+                        resolve,
+                        reject: (error) => {
+                            console.error(`TTS failed on ${endpoint}:`, error);
+                            tryNextEndpoint(); // Try next endpoint on failure
+                        }
+                    });
+                    
+                    // Start processing queue
+                    processEndpointQueue(endpoint);
+                }
+                
+                tryNextEndpoint();
+            });
+        }
+
+        async function playAudioQueue() {
+            if (isPlayingQueue || audioQueue.length === 0) return;
+            
+            isPlayingQueue = true;
+            stopTtsBtn.disabled = false;
+            updateStatus('Playing audio response...');
+
+            try {
+                while (audioQueue.length > 0) {
+                    const audioUrl = audioQueue.shift();
+                    
+                    await new Promise((resolve, reject) => {
+                        currentAudio = new Audio(audioUrl);
+                        currentAudio.onended = resolve;
+                        currentAudio.onerror = reject;
+                        currentAudio.play().catch(reject);
+                    });
+                }
+            } catch (error) {
+                console.error('Audio playback error:', error);
+                updateStatus('Audio playback error.');
+            } finally {
+                currentAudio = null;
+                isPlayingQueue = false;
+                stopTtsBtn.disabled = true;
+                updateStatus('Audio finished playing.');
+            }
+        }
+
+        async function generateTTS(text) {
+            try {
+                // Clear any existing queue
+                audioQueue = [];
+                if (currentAudio) {
+                    currentAudio.pause();
+                    currentAudio = null;
+                }
+
+                const sentences = splitIntoSentences(text);
+                
+                if (sentences.length === 1) {
+                    // Single sentence - use simple approach
+                    const audioUrl = await generateTTSForSentence(text);
+                    audioQueue.push(audioUrl);
+                    await playAudioQueue();
+                } else {
+                    // Multiple sentences - generate in parallel but play in order
+                    updateStatus(`Generating audio for ${sentences.length} segments...`);
+                    
+                    // Create array to store results in correct order
+                    const audioResults = new Array(sentences.length);
+                    let completedCount = 0;
+                    let playbackStarted = false;
+                    
+                    // Generate all sentences in parallel
+                    const ttsPromises = sentences.map((sentence, index) => 
+                        generateTTSForSentence(sentence)
+                            .then(audioUrl => {
+                                audioResults[index] = audioUrl;
+                                completedCount++;
+                                
+                                // Start playback as soon as first sentence is ready
+                                if (index === 0 && !playbackStarted) {
+                                    playbackStarted = true;
+                                    startOrderedPlayback(audioResults, sentences.length);
+                                }
+                                
+                                return { index, audioUrl };
+                            })
+                            .catch(error => {
+                                console.error(`TTS failed for segment ${index}:`, error);
+                                audioResults[index] = null; // Mark as failed
+                                completedCount++;
+                                return { index, error };
+                            })
+                    );
+
+                    // Wait for all to complete
+                    await Promise.all(ttsPromises);
+                }
+
+            } catch (error) {
+                console.error('TTS Error:', error);
+                updateStatus('TTS generation failed, but text response is available.');
+            }
+        }
+
+        async function startOrderedPlayback(audioResults, totalSentences) {
+            if (isPlayingQueue) return;
+            
+            isPlayingQueue = true;
+            stopTtsBtn.disabled = false;
+            updateStatus('Playing audio response...');
+
+            const preloadedAudio = new Array(totalSentences);
+            let currentlyPlaying = 0;
+
+            try {
+                for (let i = 0; i < totalSentences; i++) {
+                    // Wait for this sentence to be ready - MUST wait, don't skip!
+                    while (audioResults[i] === undefined && isPlayingQueue) {
+                        await new Promise(resolve => setTimeout(resolve, 100));
+                    }
+                    
+                    // Only skip if playback was stopped by user, NOT if audio failed
+                    if (!isPlayingQueue) {
+                        break;
+                    }
+                    
+                    // If this sentence failed but we're still playing, wait a bit and continue to next
+                    if (audioResults[i] === null) {
+                        // Add a small pause for failed sentences to maintain timing
+                        await new Promise(resolve => setTimeout(resolve, 500));
+                        continue;
+                    }
+                    
+                    // Preload next audio 1 second before it's needed (during current playback)
+                    if (i < totalSentences - 1) {
+                        setTimeout(async () => {
+                            // Wait for next audio to be ready
+                            while (audioResults[i + 1] === undefined && isPlayingQueue) {
+                                await new Promise(resolve => setTimeout(resolve, 100));
+                            }
+                            
+                            if (audioResults[i + 1] && audioResults[i + 1] !== null && isPlayingQueue) {
+                                preloadedAudio[i + 1] = new Audio(audioResults[i + 1]);
+                                // Trigger loading
+                                preloadedAudio[i + 1].load();
+                            }
+                        }, 1000); // Preload 1 second into current audio
+                    }
+                    
+                    // Play this sentence
+                    await new Promise((resolve, reject) => {
+                        if (!isPlayingQueue) {
+                            resolve();
+                            return;
+                        }
+                        
+                        // Use preloaded audio if available, otherwise create new
+                        currentAudio = preloadedAudio[i] || new Audio(audioResults[i]);
+                        
+                        currentAudio.onended = () => {
+                            currentlyPlaying++;
+                            resolve();
+                        };
+                        currentAudio.onerror = reject;
+                        
+                        // If not preloaded, load first
+                        if (!preloadedAudio[i]) {
+                            currentAudio.load();
+                        }
+                        
+                        currentAudio.play().catch(reject);
+                    });
+                }
+            } catch (error) {
+                console.error('Audio playback error:', error);
+                updateStatus('Audio playback error.');
+            } finally {
+                // Clean up any preloaded audio
+                for (let i = 0; i < preloadedAudio.length; i++) {
+                    if (preloadedAudio[i] && preloadedAudio[i] !== currentAudio) {
+                        preloadedAudio[i] = null;
+                    }
+                }
+                
+                currentAudio = null;
+                isPlayingQueue = false;
+                stopTtsBtn.disabled = true;
+                updateStatus('Audio finished playing.');
+            }
+        }
+
+        // Initialize on page load
+        window.addEventListener('DOMContentLoaded', () => {
+            loadApiKey();
+            if (!apiKey) {
+                apiKeyInput.focus();
+            }
+        });
+    </script>
+</body>
+</html>
